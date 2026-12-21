@@ -132,40 +132,87 @@ def run_benchmark(
         test_records = test_records[:max_samples]
     train_records = load_jsonl_records(train_path) if train_path and train_path.exists() else []
 
-    base_gen = DocstringGenerator(
-        model_id=base_model,
-        adapter_path=None,
-        revision=revision,
-        generate_fn=base_generate_fn,
-    )
-    adapter_gen = DocstringGenerator(
-        model_id=base_model,
-        adapter_path=adapter_path,
-        revision=revision,
-        generate_fn=adapter_generate_fn,
-    )
+    # Support single-model shared loading (disable_adapter for base arms) when real HF
+    # inference runs without injected test callbacks, cutting Colab VRAM in half.
+    single_model_mode = base_generate_fn is None and adapter_generate_fn is None and adapter_path is not None
+    if single_model_mode:
+        adapter_gen = DocstringGenerator(
+            model_id=base_model,
+            adapter_path=adapter_path,
+            revision=revision,
+        )
+        adapter_gen._ensure_loaded()
+        base_gen = adapter_gen
+    else:
+        base_gen = DocstringGenerator(
+            model_id=base_model,
+            adapter_path=None,
+            revision=revision,
+            generate_fn=base_generate_fn,
+        )
+        adapter_gen = DocstringGenerator(
+            model_id=base_model,
+            adapter_path=adapter_path,
+            revision=revision,
+            generate_fn=adapter_generate_fn,
+        )
 
+    output_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = output_dir / "eval_items.jsonl"
     arm_items: dict[str, list[dict[str, Any]]] = {
         "base_0shot": [],
         "base_2shot": [],
         "qlora_raw": [],
         "qlora_retry1": [],
     }
+    completed_ids: set[str] = set()
+    if checkpoint_path.exists():
+        for line in checkpoint_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            saved = json.loads(line)
+            completed_ids.add(saved["record_id"])
+            for arm_name in arm_items:
+                arm_items[arm_name].append(saved[arm_name])
 
-    for rec in test_records:
+    for idx, rec in enumerate(test_records, start=1):
+        if rec.record_id in completed_ids:
+            continue
         style: DocstringStyle = rec.style if rec.style in ("google", "numpy") else "google"
-
-        b0 = base_gen.generate_for_record(rec, style=style, max_new_tokens=max_new_tokens, retry_once=False)
-        arm_items["base_0shot"].append(_score_prediction(rec, b0.raw_docstring, style=style))
-
         exemplars = _pick_few_shot_exemplars(train_records, style=style, k=2)
-        b2_prompt = _build_few_shot_prompt(rec, exemplars, style=style)
-        b2_doc = base_gen._run_model(b2_prompt, max_new_tokens)
-        arm_items["base_2shot"].append(_score_prediction(rec, b2_doc, style=style))
+
+        if single_model_mode:
+            with adapter_gen._model.disable_adapter():
+                b0 = base_gen.generate_for_record(rec, style=style, max_new_tokens=max_new_tokens, retry_once=False)
+                b2_prompt = _build_few_shot_prompt(rec, exemplars, style=style)
+                b2_doc = base_gen._run_model(b2_prompt, max_new_tokens)
+        else:
+            b0 = base_gen.generate_for_record(rec, style=style, max_new_tokens=max_new_tokens, retry_once=False)
+            b2_prompt = _build_few_shot_prompt(rec, exemplars, style=style)
+            b2_doc = base_gen._run_model(b2_prompt, max_new_tokens)
 
         q_res = adapter_gen.generate_for_record(rec, style=style, max_new_tokens=max_new_tokens, retry_once=True)
-        arm_items["qlora_raw"].append(_score_prediction(rec, q_res.raw_docstring, style=style))
-        arm_items["qlora_retry1"].append(_score_prediction(rec, q_res.final_docstring, style=style))
+
+        row_scores = {
+            "base_0shot": _score_prediction(rec, b0.raw_docstring, style=style),
+            "base_2shot": _score_prediction(rec, b2_doc, style=style),
+            "qlora_raw": _score_prediction(rec, q_res.raw_docstring, style=style),
+            "qlora_retry1": _score_prediction(rec, q_res.final_docstring, style=style),
+        }
+        for arm_name in arm_items:
+            arm_items[arm_name].append(row_scores[arm_name])
+
+        with checkpoint_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"record_id": rec.record_id, **row_scores}) + "\n")
+
+        print(
+            f"[{idx:02d}/{len(test_records)}] {rec.contract.qualname[:28]:28s} | "
+            f"b0={int(row_scores['base_0shot']['passed'])} "
+            f"b2={int(row_scores['base_2shot']['passed'])} "
+            f"raw={int(row_scores['qlora_raw']['passed'])} "
+            f"r1={int(row_scores['qlora_retry1']['passed'])}",
+            flush=True,
+        )
 
     arms: dict[str, Any] = {}
     for arm_name, items in arm_items.items():

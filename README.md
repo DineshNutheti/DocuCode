@@ -1,87 +1,69 @@
-# DocuCode: QLoRA Fine-Tuned Code Comment Generator
+# DocuCode — AST-Verified QLoRA Python Docstring Generator
 
-## ✨ Overview
+A reproducible LLM systems case study upgrading a 141-line skeleton into a tested, repo-split, QLoRA fine-tuning and evaluation pipeline with **zero live cloud deployment**.
 
-DocuCode is a specialized Large Language Model (LLM) tailored for code documentation tasks. It leverages the strength of a Code LLM (like StarCoder or CodeLLaMA) and fine-tunes it efficiently using the **QLoRA (Quantized Low-Rank Adapters)** technique on a curated dataset of high-quality code and docstring pairs. This model is designed to adhere to internal code standards, significantly reducing documentation overhead and improving codebase maintainability.
+## Architecture
 
-## Key Features
+```mermaid
+flowchart LR
+    A["14 Permissive OSS Repos<br/>(configs/oss_repos.yaml)"] --> B["Pure stdlib ast Extractor<br/>(async, decorators, types)"]
+    B --> C["Filter & Secret Scrub<br/>(Google / NumPy styles)"]
+    C --> D["Dedup & Balanced Repo Split<br/>(SHA-256 + MinHash LSH)"]
+    D --> E["QLoRA SFT on Colab T4<br/>(HF + PEFT + TRL + BnB)"]
+    E --> F["SafeTensors Adapter<br/>(119.8 MB, verified reload)"]
+    F --> G["Deterministic AST Validator<br/>(100% real / 0 fake params)"]
+    G --> H["4-Arm A/B Eval Harness<br/>(resumable + bootstrap CIs)"]
+    G --> I["docucode CLI<br/>(generate / validate)"]
+```
 
-  * **Efficient Fine-Tuning (QLoRA):** Achieved production-level quality by fine-tuning a massive base model (e.g., CodeLLaMA-7B) using only commodity or Colab GPUs, minimizing training time and VRAM usage.
-  * **Context-Aware Generation:** Model is trained to include context (imports, class definitions) when generating comments for a specific function, leading to semantically accurate documentation.
-  * **High-Quality Output:** Optimized for generating **structured docstrings** (e.g., Google or NumPy style) and clear, concise **inline comments** following internal style guides.
-  * **CodeBLEU Evaluation:** Model performance is validated using industry-standard CodeBLEU scores, which measure syntactic and semantic accuracy, not just token overlap.
+- **Design Docs & ADRs:** [LLM_HLD.md](docs/LLM_HLD.md) · [LLM_LLD.md](docs/LLM_LLD.md) · [ADR-001 (Model & LoRA)](docs/adr/001-base-model-and-lora-targets.md) · [ADR-002 (Replacing CodeBLEU)](docs/adr/002-evaluation-metrics-replacing-codebleu.md) · [ADR-003 (AST Validator)](docs/adr/003-deterministic-ast-post-validator.md) · [BLOG_POST.md](docs/BLOG_POST.md) · [STATUS.md](docs/STATUS.md)
 
------
+## Verified Results (Free Google Colab `Tesla T4`)
 
-## Technology Stack
+| Artifact / Metric | Measured Value |
+| :--- | :--- |
+| Base model (pinned SHA) | `Qwen/Qwen2.5-Coder-3B-Instruct` @ `488639f1ff808d1d3d0ba301aef8c11461451ec5` |
+| LoRA config | 4-bit NF4 double-quant (`fp16`), all 7 linear layers, `r=16, alpha=16` (`29.9M` trainable params) |
+| Dataset (v2, repo-disjoint) | `2,286` train / `440` val (1.22M tokens seen, `repo_overlap=0`, `exact_hash_overlap=0`) |
+| Training curve (1 epoch / 143 steps) | `train_loss`: `1.207 → 0.922` (avg `1.006`) · `eval_loss`: `1.334 → 1.331` · `1h 31m 53s` |
+| Peak VRAM (`bs=8`, `grad_ckpt=True`) | `~9.6 GB / 15.36 GB` (compute-bound on `sm_75`) |
+| Exported adapter | `119,801,528` bytes SafeTensors · SHA-256 `7d2b54c2e9ce68ab38c86158c97d5fd78722526a0d1b792a137fde06f61b5bce` |
+| Vanilla `transformers+peft` reload | Verified (`ok: true`, zero Unsloth dependency, `trust_remote_code=False`) |
 
-| Component | Purpose | Details & Implementation |
-| :--- | :--- | :--- |
-| **Base LLM** | Foundation model for code understanding. | **StarCoder / CodeLLaMA-7B** (Chosen for strong code pre-training.) |
-| **Fine-Tuning** | Efficient training of task-specific parameters. | **PEFT (QLoRA)** with `bitsandbytes` (4-bit quantization). |
-| **Framework** | Orchestration of training, datasets, and models. | **Python, Hugging Face Transformers, PEFT, Datasets, TRL.** |
-| **Training Hardware** | Resource environment for the computationally intensive training phase. | **Colab GPU** (or internal cluster GPU, details specified in configuration). |
-| **Data Processing** | Parsing and preparation of source code text. | **Python `ast` module** (for function splitting), **`pandas`** (for filtering/structuring). |
-| **Evaluation** | Measuring the generated comment quality. | **CodeBLEU**, Human Evaluation Samples. |
+### Preliminary Eval Pilot (`n=9` unseen `huggingface_hub` functions)
 
------
+CodeBLEU is **intentionally excluded** for natural-language docstrings ([ADR-002](docs/adr/002-evaluation-metrics-replacing-codebleu.md)). Full `n=50+` resumable evaluation is pending Colab free-tier GPU reset:
 
-## Implementation Details
+- `base_0shot`: **`0/9` (0.0%)**
+- `base_2shot`: **`8/9` (88.9%)** — shows why few-shot baselines are mandatory!
+- `qlora_raw`: **`7/9` (77.8%)** — zero-exemplar prompt; passed `CommitOperationAdd.as_file` where `base_2shot` failed
+- `qlora_retry1`: **`8/9` (88.9%)** — AST validator recovered `_list_local_files` in 1 retry
 
-### 1\. Custom Dataset Creation
-
-The core value of DocuCode is the custom dataset, tailored to the firm's specific language and style.
-
-  * **Source Data:** Combines public code datasets (e.g., filtered CodeSearchNet) with **proprietary/internal code snippets** and their corresponding high-quality docstrings.
-  * **Parsing:** A custom script uses the language-specific **Abstract Syntax Tree (AST)** parser (e.g., Python's `ast`) to isolate code blocks.
-      * **Snippet Definition:** Each sample is defined as a `function/method` body.
-      * **Context Preservation:** The parser extracts surrounding imports and class names, prepending them to the code snippet for the LLM to understand the namespace.
-  * **Data Formatting:** All data is converted into a structured, instruction-following format required by the TRL (Transformer Reinforcement Learning) library:
-    ```json
-    {
-      "prompt": "Generate a concise NumPy-style docstring for this Python function:",
-      "code_snippet": "def calculate_net_income(revenue, costs):\n    return revenue - costs",
-      "completion": "Returns the net income by subtracting costs from revenue."
-    }
-    ```
-
-### 2\. QLoRA Fine-Tuning Process
-
-This ensures the 7B model is specialized without excessive hardware.
-
-  * **Quantization:** The base model is loaded using 4-bit quantization (`load_in_4bit=True`), drastically reducing memory footprint.
-  * **LoRA Adapter Config:** The PEFT configuration specifies the Low-Rank Adapter parameters:
-      * `r` (rank): e.g., $r=16$.
-      * `lora\_alpha`: e.g., $\alpha=32$.
-      * `target\_modules`: Set to target critical layers like `q_proj` and `v_proj` for efficient attention adaptation.
-  * **Training Arguments:** Defined using the `TrainingArguments` class from Hugging Face:
-      * **Optimizer:** Utilized **8-bit AdamW** for further memory savings.
-      * **Batch Size:** Adjusted `per_device_train_batch_size` and `gradient_accumulation_steps` to maximize the effective batch size while staying within VRAM limits.
-      * **Data Type:** Used `torch.float16` for computations where possible (mixed-precision training).
-
-### 3\. Evaluation & Validation
-
-Model quality is verified through specialized metrics.
-
-  * **Automated Metrics:** CodeBLEU is the primary metric, tracking syntactic (AST overlap) and semantic (Dataflow overlap) accuracy between the generated and gold-standard comments.
-  * **Human-in-the-Loop (HITL) Check:** A small test set is subject to human review to ensure compliance with specific internal style guides (e.g., clarity, appropriate verb tense, absence of technical jargon).
-  * **Inference Check:** Post-training, the model is tested with functions requiring complex logic (loops, recursion) to ensure it correctly identifies the *intent* of the code.
-
------
-
-## Usage and Deployment
-
-### Installation
+## Quickstart (Local CPU — Zero GPU Required)
 
 ```bash
-# Clone the repository
-git clone https://github.com/yourusername/docucode.git
-cd docucode
+git clone https://github.com/DineshNutheti/DocuCode.git
+cd DocuCode
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
 
-# Create and activate environment
-python3 -m venv venv
-source venv/bin/activate
+# Lint & test (58 passing unit tests)
+ruff check src tests
+pytest -v
 
-# Install required dependencies
-# Note: Requires specific versions of transformers/peft/bitsandbytes
-pip install -r requirements.txt
+# Audit any existing Python file's docstrings via deterministic AST checks
+docucode validate --file path/to/module.py --style google --strict
+
+# Generate + validate with optional bounded 1x AST-guided retry
+docucode generate --file path/to/module.py --function my_func --style google \
+  --adapter models/docucode_v2_lora --retry-once --strict
+```
+
+## Reproduce Full Training & Eval on Free Colab T4
+
+Open [notebooks/docucode_colab_train_eval.ipynb](notebooks/docucode_colab_train_eval.ipynb) on Google Colab (**Runtime → T4 GPU**). `python -m docucode.eval.benchmark` checkpoints every sample to `eval_items.jsonl` so interrupted Colab sessions resume automatically without losing progress.
+
+## License
+
+MIT License. See [LICENSE](LICENSE).

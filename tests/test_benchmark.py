@@ -102,3 +102,47 @@ def test_summarize_arm_results_handles_error_taxonomy_and_slices() -> None:
     assert summary["error_taxonomy"]["hygiene_issue"] == 1
     assert "async" in summary["slices"]
     assert len(summary["failure_examples"]) == 1
+
+
+def test_benchmark_resumes_from_checkpoint_without_recomputing(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    build_dataset_from_directory(FIXTURES, data_dir, seed=42, train_ratio=0.6, val_ratio=0.2)
+
+    test_rows = [
+        FunctionRecord.model_validate(json.loads(line))
+        for line in (data_dir / "test.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    out_dir = tmp_path / "eval_resume"
+    calls = {"count": 0}
+
+    def counting_fn(prompt: str, max_new_tokens: int) -> str:
+        del prompt, max_new_tokens
+        calls["count"] += 1
+        return "Summary only."
+
+    run_benchmark(
+        test_path=data_dir / "test.jsonl",
+        train_path=data_dir / "train.jsonl",
+        output_dir=out_dir,
+        base_generate_fn=counting_fn,
+        adapter_generate_fn=counting_fn,
+        compute_nl_metrics=False,
+        n_bootstrap=100,
+    )
+    first_count = calls["count"]
+    assert first_count > 0
+    assert (out_dir / "eval_items.jsonl").exists()
+
+    # Re-run against same output_dir — zero additional model calls should occur
+    report = run_benchmark(
+        test_path=data_dir / "test.jsonl",
+        train_path=data_dir / "train.jsonl",
+        output_dir=out_dir,
+        base_generate_fn=counting_fn,
+        adapter_generate_fn=counting_fn,
+        compute_nl_metrics=False,
+        n_bootstrap=100,
+    )
+    assert calls["count"] == first_count
+    assert report["test_rows"] == len(test_rows)
