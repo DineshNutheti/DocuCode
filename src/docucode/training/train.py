@@ -132,7 +132,6 @@ def _build_training_args(
         "optim": tr.optim,
         "fp16": tr.fp16,
         "bf16": tr.bf16,
-        "gradient_checkpointing": tr.gradient_checkpointing,
         "group_by_length": tr.group_by_length,
         "packing": tr.packing,
         "eval_steps": tr.eval_steps,
@@ -169,6 +168,11 @@ def _build_training_args(
         kwargs["max_length"] = tr.max_seq_length
     elif _supports("max_seq_length"):
         kwargs["max_seq_length"] = tr.max_seq_length
+
+    if _supports("activation_checkpointing"):
+        kwargs["activation_checkpointing"] = tr.gradient_checkpointing
+    elif _supports("gradient_checkpointing"):
+        kwargs["gradient_checkpointing"] = tr.gradient_checkpointing
 
     # Drop any keys not accepted by this specific SFTConfig version (unless **kwargs)
     if "kwargs" not in sig_params:

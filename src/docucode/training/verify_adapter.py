@@ -37,13 +37,20 @@ def verify_adapter_reload(
 
     file_check = verify_adapter_files(adapter_dir)
     tokenizer = AutoTokenizer.from_pretrained(adapter_dir, trust_remote_code=False)
-    model = AutoModelForCausalLM.from_pretrained(
-        base_model,
-        revision=revision,
-        torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
-        device_map=device_map,
-        trust_remote_code=False,
-    )
+    import inspect
+
+    load_kwargs: dict[str, Any] = {
+        "revision": revision,
+        "device_map": device_map,
+        "trust_remote_code": False,
+    }
+    dtype_val = torch.float16 if torch.cuda.is_available() else torch.float32
+    if "dtype" in inspect.signature(AutoModelForCausalLM.from_pretrained).parameters:
+        load_kwargs["dtype"] = dtype_val
+    else:
+        load_kwargs["torch_dtype"] = dtype_val
+
+    model = AutoModelForCausalLM.from_pretrained(base_model, **load_kwargs)
     peft_model = PeftModel.from_pretrained(model, adapter_dir, trust_remote_code=False)
     trainable = sum(p.numel() for p in peft_model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in peft_model.parameters())
