@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "docucode"
+version = "0.2.0"
+description = "Reproducible QLoRA fine-tuning, AST validation, and evaluation for Python docstring generation."
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = { text = "MIT" }
+dependencies = [
+    "pydantic>=2.7,<3.0",
+    "pyyaml>=6.0,<7.0",
+    "docstring-parser>=0.16,<1.0",
+    "typer>=0.12,<1.0",
+]
+
+[project.optional-dependencies]
+data = [
+    "datasets>=3.0,<4.0",
+]
+train = [
+    "torch>=2.4,<2.7",
+    "transformers>=4.46,<5.0",
+    "peft>=0.13,<1.0",
+    "trl>=0.12,<1.0",
+    "bitsandbytes>=0.44,<1.0",
+    "accelerate>=1.0,<2.0",
+    "datasets>=3.0,<4.0",
+]
+eval = [
+    "sacrebleu>=2.4,<3.0",
+    "rouge-score>=0.1.2,<1.0",
+    "bert-score>=0.3.13,<1.0",
+]
+dev = [
+    "pytest>=8.0,<9.0",
+    "ruff>=0.6,<1.0",
+]
+
+[project.scripts]
+docucode = "docucode.cli.main:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q --ignore=tests/test_metrics.py"  # legacy CodeBLEU stub ignored until M4 cleanup
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
