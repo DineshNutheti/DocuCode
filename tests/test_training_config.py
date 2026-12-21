@@ -67,3 +67,27 @@ def test_precision_guard_rejects_4bit_without_cuda() -> None:
     t4 = load_train_config(CONFIGS_DIR / "train_t4_fp16.yaml")
     with pytest.raises(ValueError, match="CUDA"):
         validate_precision_for_device(t4, cuda_available=False, bf16_supported=False)
+
+
+def test_build_training_args_falls_back_from_warmup_ratio_to_warmup_steps(tmp_path: Path) -> None:
+    from dataclasses import dataclass
+
+    from docucode.training.train import _build_training_args
+
+    @dataclass
+    class _ModernSFTConfig:
+        output_dir: str
+        warmup_steps: int = 0
+        eval_strategy: str = "no"
+        max_length: int = 512
+
+    cfg = load_train_config(CONFIGS_DIR / "train_t4_fp16.yaml")
+    args = _build_training_args(
+        cfg,
+        tmp_path,
+        num_train_examples=160,
+        sft_config_cls=_ModernSFTConfig,
+    )
+    assert args.warmup_steps == 1
+    assert args.eval_strategy == "steps"
+    assert args.max_length == 2048

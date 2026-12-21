@@ -93,13 +93,31 @@ def _resolve_dtype(dtype_name: str) -> Any:
     return mapping[dtype_name]
 
 
-def _build_training_args(config: TrainConfig, output_dir: Path) -> Any:
-    """Build ``SFTConfig`` (with [VERIFY] compatibility shim for TRL/transformers versions)."""
+def _build_training_args(
+    config: TrainConfig,
+    output_dir: Path,
+    *,
+    num_train_examples: int = 0,
+    sft_config_cls: Any | None = None,
+) -> Any:
+    """Build ``SFTConfig`` with compatibility shims for TRL/transformers versions."""
+    import dataclasses
     import inspect
+    import math
 
-    from trl import SFTConfig
+    if sft_config_cls is None:
+        from trl import SFTConfig
+
+        sft_config_cls = SFTConfig
 
     tr = config.training
+    sig_params = set(inspect.signature(sft_config_cls.__init__).parameters)
+    if dataclasses.is_dataclass(sft_config_cls):
+        sig_params |= {f.name for f in dataclasses.fields(sft_config_cls)}
+
+    def _supports(name: str) -> bool:
+        return name in sig_params
+
     kwargs: dict[str, Any] = {
         "output_dir": str(output_dir),
         "num_train_epochs": tr.num_train_epochs,
@@ -109,7 +127,6 @@ def _build_training_args(config: TrainConfig, output_dir: Path) -> Any:
         "gradient_accumulation_steps": tr.gradient_accumulation_steps,
         "learning_rate": tr.learning_rate,
         "lr_scheduler_type": tr.lr_scheduler_type,
-        "warmup_ratio": tr.warmup_ratio,
         "weight_decay": tr.weight_decay,
         "max_grad_norm": tr.max_grad_norm,
         "optim": tr.optim,
@@ -131,19 +148,33 @@ def _build_training_args(config: TrainConfig, output_dir: Path) -> Any:
         "remove_unused_columns": False,
     }
 
-    sig_params = inspect.signature(SFTConfig.__init__).parameters
-    # [VERIFY] TRL / transformers parameter renames across minor releases
-    if "eval_strategy" in sig_params:
+    # [VERIFY] transformers>=5 / newer TRL removed `warmup_ratio` in favor of `warmup_steps`
+    if _supports("warmup_ratio"):
+        kwargs["warmup_ratio"] = tr.warmup_ratio
+    elif _supports("warmup_steps"):
+        if tr.warmup_ratio <= 0:
+            kwargs["warmup_steps"] = 0
+        else:
+            eff_bs = max(1, tr.per_device_train_batch_size * tr.gradient_accumulation_steps)
+            steps_per_epoch = max(1, math.ceil(num_train_examples / eff_bs)) if num_train_examples else 1
+            total_steps = tr.max_steps if tr.max_steps > 0 else max(1, math.ceil(steps_per_epoch * tr.num_train_epochs))
+            kwargs["warmup_steps"] = max(1, round(total_steps * tr.warmup_ratio))
+
+    if _supports("eval_strategy"):
         kwargs["eval_strategy"] = tr.eval_strategy
-    elif "evaluation_strategy" in sig_params:
+    elif _supports("evaluation_strategy"):
         kwargs["evaluation_strategy"] = tr.eval_strategy
 
-    if "max_length" in sig_params:
+    if _supports("max_length"):
         kwargs["max_length"] = tr.max_seq_length
-    elif "max_seq_length" in sig_params:
+    elif _supports("max_seq_length"):
         kwargs["max_seq_length"] = tr.max_seq_length
 
-    return SFTConfig(**kwargs)
+    # Drop any keys not accepted by this specific SFTConfig version (unless **kwargs)
+    if "kwargs" not in sig_params:
+        kwargs = {k: v for k, v in kwargs.items() if k in sig_params}
+
+    return sft_config_cls(**kwargs)
 
 
 def run_training(config: TrainConfig, *, resume_from_checkpoint: str | None = None) -> Path:
@@ -243,7 +274,11 @@ def run_training(config: TrainConfig, *, resume_from_checkpoint: str | None = No
     checkpoints_dir = runs_dir / "checkpoints"
     logger = MetricsJSONLLogger(runs_dir / "metrics.jsonl")
     callback = build_hf_metrics_callback(logger)
-    sft_args = _build_training_args(config, checkpoints_dir)
+    sft_args = _build_training_args(
+        config,
+        checkpoints_dir,
+        num_train_examples=len(train_records),
+    )
 
     def _collate(batch: list[dict[str, list[int]]]) -> dict[str, Any]:
         pad_id = tokenizer.pad_token_id or 0
