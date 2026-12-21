@@ -7,7 +7,7 @@ name = "docucode"
 version = "0.2.0"
 description = "Reproducible QLoRA fine-tuning, AST validation, and evaluation for Python docstring generation."
 readme = "README.md"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = [
     "pydantic>=2.7,<3.0",
@@ -18,16 +18,16 @@ dependencies = [
 
 [project.optional-dependencies]
 data = [
-    "datasets>=3.0,<4.0",
+    "datasets>=3.0",
 ]
 train = [
-    "torch>=2.4,<2.7",
-    "transformers>=4.46,<5.0",
-    "peft>=0.13,<1.0",
-    "trl>=0.12,<1.0",
-    "bitsandbytes>=0.44,<1.0",
-    "accelerate>=1.0,<2.0",
-    "datasets>=3.0,<4.0",
+    "torch>=2.4",
+    "transformers>=4.46",
+    "peft>=0.13",
+    "trl>=0.12",
+    "bitsandbytes>=0.44",
+    "accelerate>=1.0",
+    "datasets>=3.0",
 ]
 eval = [
     "sacrebleu>=2.4,<3.0",
@@ -35,7 +35,7 @@ eval = [
     "bert-score>=0.3.13,<1.0",
 ]
 dev = [
-    "pytest>=8.0,<9.0",
+    "pytest>=8.0",
     "ruff>=0.6,<1.0",
 ]
 
