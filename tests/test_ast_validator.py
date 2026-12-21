@@ -328,3 +328,11 @@ def test_clean_one_line_summary_for_noop_passes() -> None:
 def test_unparseable_source_raises_value_error() -> None:
     with pytest.raises(ValueError, match="Failed to parse"):
         validate_docstring("def broken(x:", "Summary.", style="google")
+
+
+def test_malformed_docstring_parse_error_fails_gracefully() -> None:
+    code = "def inc(x: int) -> int:\n    return x + 1"
+    bad_doc = "Increment value.\n\nParameters:\n"
+    res = validate_docstring(code, bad_doc, style="google")
+    assert res.passed is False
+    assert any(issue.startswith("parse_error:") for issue in res.hygiene_issues)

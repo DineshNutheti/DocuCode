@@ -37,7 +37,7 @@ def verify_adapter_reload(
 
     file_check = verify_adapter_files(adapter_dir)
     tokenizer = AutoTokenizer.from_pretrained(adapter_dir, trust_remote_code=False)
-    import inspect
+    import transformers
 
     load_kwargs: dict[str, Any] = {
         "revision": revision,
@@ -45,7 +45,8 @@ def verify_adapter_reload(
         "trust_remote_code": False,
     }
     dtype_val = torch.float16 if torch.cuda.is_available() else torch.float32
-    if "dtype" in inspect.signature(AutoModelForCausalLM.from_pretrained).parameters:
+    major = int(transformers.__version__.split(".", 1)[0])
+    if major >= 5:
         load_kwargs["dtype"] = dtype_val
     else:
         load_kwargs["torch_dtype"] = dtype_val

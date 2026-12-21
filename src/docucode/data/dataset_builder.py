@@ -101,40 +101,60 @@ def split_by_repo(
     train_ratio: float = 0.8,
     val_ratio: float = 0.1,
 ) -> dict[SplitName, list[FunctionRecord]]:
-    """Assign entire repositories to disjoint train/val/test splits."""
+    """Assign entire repositories to disjoint, row-count-balanced train/val/test splits."""
     by_repo: dict[str, list[FunctionRecord]] = defaultdict(list)
     for rec in records:
         by_repo[rec.repo].append(rec)
 
     repos = sorted(by_repo.keys())
-    rng = random.Random(seed)
-    rng.shuffle(repos)
-
     splits: dict[SplitName, list[FunctionRecord]] = {"train": [], "val": [], "test": []}
     if not repos:
         return splits
 
     total_repos = len(repos)
-    if total_repos >= 3:
-        test_count = max(1, round(total_repos * (1.0 - train_ratio - val_ratio)))
-        val_count = max(1, round(total_repos * val_ratio))
-        if test_count + val_count >= total_repos:
-            test_count = 1
-            val_count = 1
-        train_count = total_repos - val_count - test_count
+    if total_repos == 1:
+        active_splits: list[SplitName] = ["train"]
     elif total_repos == 2:
-        train_count, val_count, test_count = 1, 0, 1
+        active_splits = ["train", "test"]
     else:
-        train_count, val_count, test_count = 1, 0, 0
+        active_splits = ["train", "val", "test"]
 
-    assignments: list[tuple[SplitName, list[str]]] = [
-        ("train", repos[:train_count]),
-        ("val", repos[train_count : train_count + val_count]),
-        ("test", repos[train_count + val_count :]),
-    ]
+    target_ratios: dict[SplitName, float] = {
+        "train": train_ratio,
+        "val": val_ratio,
+        "test": max(0.0, 1.0 - train_ratio - val_ratio),
+    }
+    total_rows = len(records)
+    target_rows: dict[SplitName, float] = {
+        name: total_rows * target_ratios[name] for name in active_splits
+    }
 
-    for split_name, repo_list in assignments:
-        for repo in sorted(repo_list):
+    # Deterministically shuffle ties, then place largest repos first so no single
+    # huge repo can starve val/test into 1 row.
+    rng = random.Random(seed)
+    rng.shuffle(repos)
+    repos.sort(key=lambda r: len(by_repo[r]), reverse=True)
+
+    assigned_repos: dict[SplitName, list[str]] = {name: [] for name in ("train", "val", "test")}
+    current_rows: dict[SplitName, int] = {name: 0 for name in ("train", "val", "test")}
+
+    for repo in repos:
+        repo_len = len(by_repo[repo])
+        # Guarantee every active split gets at least 1 repo before filling by deficit
+        empty_splits = [name for name in active_splits if not assigned_repos[name]]
+        if len(repos) - sum(len(v) for v in assigned_repos.values()) <= len(empty_splits):
+            chosen = empty_splits[0]
+        else:
+            # Prefer split with largest remaining ratio deficit (target - current) / max(target, 1)
+            chosen = max(
+                active_splits,
+                key=lambda s: (target_rows[s] - current_rows[s]) / max(target_rows[s], 1.0),
+            )
+        assigned_repos[chosen].append(repo)
+        current_rows[chosen] += repo_len
+
+    for split_name in ("train", "val", "test"):
+        for repo in sorted(assigned_repos[split_name]):
             for rec in sorted(by_repo[repo], key=lambda r: (r.file_path, r.contract.qualname)):
                 rec.split = split_name
                 splits[split_name].append(rec)

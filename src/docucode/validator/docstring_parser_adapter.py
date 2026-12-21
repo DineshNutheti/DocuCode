@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from docstring_parser import DocstringStyle as DPStyle
-from docstring_parser import parse
+from docstring_parser import ParseError, parse
 
 from docucode.data.filters import detect_docstring_style
 from docucode.schemas import DocstringStyle
@@ -81,7 +81,17 @@ def parse_docstring(docstring: str, *, style: DocstringStyle) -> ParsedDocstring
 
     detected_style = detect_docstring_style(stripped)
     dp_style = DPStyle.GOOGLE if style == "google" else DPStyle.NUMPYDOC
-    parsed = parse(stripped, style=dp_style)
+    try:
+        parsed = parse(stripped, style=dp_style)
+    except ParseError as exc:
+        hygiene_issues.append(f"parse_error:{exc}")
+        first_line = stripped.splitlines()[0].strip()
+        return ParsedDocstring(
+            summary=first_line,
+            detected_style=detected_style,
+            has_any_section=detected_style != "unknown",
+            hygiene_issues=hygiene_issues,
+        )
 
     raw_params = [p.arg_name.strip() for p in parsed.params if p.arg_name]
     norm_params = [normalize_param_name(name) for name in raw_params if normalize_param_name(name)]

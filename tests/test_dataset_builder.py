@@ -104,3 +104,27 @@ def summarize_metrics(values: list[float], scale: float) -> float:
     kept, dropped = deduplicate_near([recs_a[0], recs_b[0]], jaccard_threshold=0.80)
     assert len(kept) == 1
     assert dropped == 1
+
+
+def test_split_by_repo_balances_row_counts_when_one_repo_is_large() -> None:
+    from docucode.data.dataset_builder import split_by_repo
+
+    records = []
+    # One large repo (50 rows) + 7 small repos (5 rows each) = 85 rows
+    repo_sizes = {"big": 50, **{f"small_{i}": 5 for i in range(7)}}
+    for repo, size in repo_sizes.items():
+        for j in range(size):
+            src = f"def fn_{repo}_{j}(x: int) -> int:\n    return x + {j}\n"
+            rec, _ = extract_functions_from_source(src, repo=repo, file_path=f"{repo}_{j}.py")
+            records.extend(rec)
+
+    splits = split_by_repo(records, seed=42, train_ratio=0.8, val_ratio=0.1)
+    assert len(splits["train"]) >= 50
+    assert len(splits["val"]) >= 5
+    assert len(splits["test"]) >= 5
+    train_repos = {r.repo for r in splits["train"]}
+    val_repos = {r.repo for r in splits["val"]}
+    test_repos = {r.repo for r in splits["test"]}
+    assert train_repos.isdisjoint(val_repos)
+    assert train_repos.isdisjoint(test_repos)
+    assert val_repos.isdisjoint(test_repos)

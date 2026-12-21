@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Callable
 from typing import Any
 
@@ -99,8 +98,11 @@ class DocstringGenerator:
                 bnb_4bit_compute_dtype=torch.float16,
             )
         else:
+            import transformers
+
             dtype_val = torch.float16 if resolved_device in ("cuda", "mps") else torch.float32
-            if "dtype" in inspect.signature(AutoModelForCausalLM.from_pretrained).parameters:
+            major = int(transformers.__version__.split(".", 1)[0])
+            if major >= 5:
                 load_kwargs["dtype"] = dtype_val
             else:
                 load_kwargs["torch_dtype"] = dtype_val
